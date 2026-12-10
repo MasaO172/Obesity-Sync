@@ -555,7 +555,7 @@
         </div>
         <div class="row" style="margin-top:14px;">
           <div class="field">
-            <label>使用中の治療薬（グラフに反映）</label>
+            <label>当日の処方薬（グラフに反映）</label>
             <select id="eEntryMed">
               <option value="" selected>未使用 / 未設定</option>
               <option value="ウゴービ">ウゴービ</option>
@@ -777,10 +777,7 @@
     if(profile && profile.sex) stats.push({ lbl: '性別', num: profile.sex });
     if(profile && profile.target_energy_kcal) stats.push({ lbl: '指示エネルギー (kcal)', num: profile.target_energy_kcal });
     if(profile && profile.medication) stats.push({ lbl: '治療', num: profile.medication });
-    if(profile && profile.treatment_start_date) stats.push({ lbl: '治療開始日', num: profile.treatment_start_date });
     // 2行目
-    stats.push({ lbl: '記録日数', num: entries.length });
-    stats.push({ lbl: '最新記録日', num: latest.date });
     stats.push({ lbl: '最新体重 (kg)', num: latest.weight_kg.toFixed(1) });
     if(bmi !== null) stats.push({ lbl: 'BMI', num: bmi.toFixed(1) });
     if(profile && profile.other_medication) stats.push({ lbl: '他の減量薬', num: profile.other_medication });
