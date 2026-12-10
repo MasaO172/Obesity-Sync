@@ -104,6 +104,15 @@
     .id-row .field{ flex:1 1 100%; }
     .sidebar{ flex:1 1 100%; }
   }
+  .treatment-chart-scroll{overflow-x:auto;}
+  .treatment-chart-scroll svg{display:block;min-width:500px;height:auto;}
+  .treatment-history{margin:8px 0 15px;border-top:1px solid var(--line);padding-top:12px;}
+  .treatment-history h3{font-size:14px;color:var(--teal-deep);}
+  .treatment-legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;margin:6px 0;}
+  .treatment-history ol{list-style:none;padding:0;margin:0;}
+  .treatment-history li{display:grid;grid-template-columns:130px minmax(0,1fr);gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:12.5px;overflow-wrap:anywhere;}
+  .treatment-number{display:inline-block;min-width:23px;text-align:center;font-weight:700;background:#e8e3f3;color:#503785;border-radius:4px;padding:1px 4px;}
+  @media(max-width:450px){.treatment-history li{grid-template-columns:1fr;gap:2px;}}
 </style>
 </head>
 <body>
@@ -111,7 +120,7 @@
 
   <div class="topbar">
     <div>
-      <div class="eyebrow">Clinician Dashboard · Bariatric &amp; Metabolic Follow-up</div>
+      <div class="eyebrow">Clinician Dashboard · Bariatric &amp; Metabolic Follow-up · v2</div>
       <h1>患者フォローアップ記録（医療者用）</h1>
     </div>
     <div class="topbar-actions">
@@ -546,7 +555,7 @@
         </div>
         <div class="row" style="margin-top:14px;">
           <div class="field">
-            <label>使用中の治療薬</label>
+            <label>使用中の治療薬（グラフに反映）</label>
             <select id="eEntryMed">
               <option value="" selected>未使用 / 未設定</option>
               <option value="ウゴービ">ウゴービ</option>
@@ -555,7 +564,7 @@
             </select>
           </div>
           <div class="field">
-            <label>用量 (mg)</label>
+            <label>用量 (mg)（グラフに反映）</label>
             <select id="eEntryDose">
               <option value="" selected>未設定</option>
               <option value="0.25mg">0.25mg</option>
@@ -730,7 +739,7 @@
     const profile = db[id].profile;
     const entries = db[id].entries;
     renderStats(profile, entries);
-    renderChart(entries);
+    renderChart(profile, entries);
     renderTable(id, entries);
   }
 
@@ -794,42 +803,76 @@
     holder.innerHTML = stats.map(s => `<div class="stat"><div class="num">${esc(s.num)}</div><div class="lbl">${s.lbl}</div></div>`).join('');
   }
 
-  function renderChart(entries){
-    const holder = $('chartHolder');
-    if(!holder) return;
-    if(entries.length < 2){ holder.innerHTML = '<div class="empty">グラフ表示には2件以上の記録が必要です</div>'; return; }
-    const W = 640, H = 220, padL = 48, padR = 16, padT = 16, padB = 28;
-    const weights = entries.map(e => e.weight_kg);
-    const min = Math.min(...weights), max = Math.max(...weights);
-    const range = (max - min) || 1;
-    const yFor = (w) => padT + (1 - (w - min) / range) * (H - padT - padB);
-    const xFor = (i) => padL + (i / (entries.length - 1)) * (W - padL - padR);
-
-    let path = '';
-    entries.forEach((e, i) => {
-      const x = xFor(i), y = yFor(e.weight_kg);
-      path += (i === 0 ? 'M' : 'L') + x.toFixed(1) + ',' + y.toFixed(1) + ' ';
-    });
-    let points = entries.map((e,i) => `<circle class="weight-pt" cx="${xFor(i).toFixed(1)}" cy="${yFor(e.weight_kg).toFixed(1)}" r="3"></circle>`).join('');
-
-    let grid = '';
-    for(let g=0; g<=3; g++){
-      const y = padT + g*(H-padT-padB)/3;
-      const val = (max - g*range/3).toFixed(1);
-      grid += `<line class="gridline" x1="${padL}" y1="${y.toFixed(1)}" x2="${W-padR}" y2="${y.toFixed(1)}"></line>`;
-      grid += `<text class="axis-label" x="4" y="${(y+3).toFixed(1)}">${val}</text>`;
+  // Dates are taken from the existing profile and saved visits, not inferred from weight.
+  function collectTreatmentEvents(profile, entries){
+    const groups=new Map(), surgeries=new Set(['スリーブ','スリーブバイパス','b-clamp']);
+    const name=v=>String(v??'').trim();
+    const medKey=v=>name(v).toLowerCase();
+    const doseKey=v=>{const s=name(v).toLowerCase().replace(/\s/g,'');const m=/^(\d+(?:\.\d+)?)(?:mg)?$/.exec(s);return m?String(Number(m[1])):s;};
+    const add=(date,type,text)=>{if(!groups.has(date))groups.set(date,[]);groups.get(date).push({type,text});};
+    const pMed=name(profile?.medication), start=profile?.treatment_start_date;
+    const surgery=surgeries.has(medKey(pMed));
+    const startValid=!!pMed&&dateOK(start);
+    const visits=entries.filter(e=>dateOK(e.date)).slice().sort((a,b)=>a.date.localeCompare(b.date));
+    let prevMed='',prevDose='',prevDoseLabel='';
+    if(startValid){
+      add(start,surgery?'surgery':'start',pMed+(surgery?' 手術（プロフィールの治療開始日）':' 開始（プロフィールの治療開始日）'));
     }
-    const firstLbl = entries[0].date, lastLbl = entries[entries.length-1].date;
+    for(const e of visits){
+      const med=name(e.entry_medication), dose=name(e.entry_dose), dk=doseKey(dose);
+      // An empty field in the old app means unspecified or unused; never infer discontinuation.
+      if(!med||surgeries.has(medKey(med)))continue;
+      const matchingStart=startValid&&!surgery&&medKey(med)===medKey(pMed)&&e.date===start;
+      if(!prevMed){
+        if(matchingStart){if(dose)add(e.date,'start',med+' '+dose+'（当日記録用量）');}
+        else add(e.date,'record',med+(dose?' '+dose:'')+'（初回薬剤記録）');
+        prevMed=med;prevDose=dk;prevDoseLabel=dose;continue;
+      }
+      if(medKey(med)!==medKey(prevMed)){
+        add(e.date,'switch',prevMed+' → '+med+(dose?' '+dose:'')+'（薬剤変更）');
+        prevMed=med;prevDose=dk;prevDoseLabel=dose;continue;
+      }
+      if(dk&&dk!==prevDose){
+        add(e.date,prevDose?'dose':'record',med+' '+(prevDose?prevDoseLabel+' → '+dose+'（用量変更）':dose+'（用量初回記録）'));
+        prevDose=dk;prevDoseLabel=dose;
+      }
+    }
+    return [...groups.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([date,notes],i)=>({date,notes,number:i+1}));
+  }
 
-    holder.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="220" xmlns="http://www.w3.org/2000/svg">
-      ${grid}
-      <line class="axis" x1="${padL}" y1="${padT}" x2="${padL}" y2="${H-padB}"></line>
-      <line class="axis" x1="${padL}" y1="${H-padB}" x2="${W-padR}" y2="${H-padB}"></line>
-      <path class="weight-line" d="${path.trim()}"></path>
-      ${points}
-      <text class="axis-label" x="${padL}" y="${H-6}">${firstLbl}</text>
-      <text class="axis-label" x="${W-padR-60}" y="${H-6}">${lastLbl}</text>
-    </svg>`;
+  function renderChart(profile,entries){
+    const holder=$('chartHolder');if(!holder)return;
+    const events=collectTreatmentEvents(profile,entries);
+    const values=entries.filter(e=>dateOK(e.date)&&Number.isFinite(e.weight_kg)&&e.weight_kg>0).slice().sort((a,b)=>a.date.localeCompare(b.date));
+    if(!values.length&&!events.length){holder.innerHTML='<div class="empty">体重または治療開始日を登録するとグラフが表示されます</div>';return;}
+    const palette={start:'#23764d',record:'#23764d',dose:'#b36a18',switch:'#b36a18',surgery:'#67469a'};
+    const colorFor=e=>e.notes.every(n=>palette[n.type]===palette[e.notes[0].type])?palette[e.notes[0].type]:'#67469a';
+    const W=680,H=250,L=55,R=630,T=40,B=215;
+    const day=s=>Date.parse(s)/86400000;
+    const days=values.map(e=>day(e.date)).concat(events.map(e=>day(e.date)));
+    let lo=Math.min(...days),hi=Math.max(...days);const dp=Math.max(2,Math.ceil((hi-lo)*.035));lo-=dp;hi+=dp;
+    const X=d=>L+(d-lo)/(hi-lo)*(R-L);
+    const weights=values.map(e=>e.weight_kg), min=weights.length?Math.min(...weights):0,max=weights.length?Math.max(...weights):1;
+    const yp=Math.max(1,(max-min)*.1);const ymin=Math.max(0,min-yp),ymax=max+yp;
+    const Y=w=>B-(w-ymin)/(ymax-ymin)*(B-T);
+    let svg='';
+    if(values.length){
+      svg+=`<text class="axis-label" x="${L}" y="12">体重 (kg)</text>`;
+      for(let i=0;i<=4;i++){const w=ymin+(ymax-ymin)*i/4,y=Y(w);svg+=`<line class="gridline" x1="${L}" y1="${y}" x2="${R}" y2="${y}"/><text class="axis-label" text-anchor="end" x="${L-6}" y="${y+3}">${w.toFixed(1)}</text>`;}
+      svg+=`<line class="axis" x1="${L}" y1="${T}" x2="${L}" y2="${B}"/>`;
+    }else svg+=`<text class="axis-label" text-anchor="middle" x="${(L+R)/2}" y="${(T+B)/2}">体重未登録（治療日だけ表示）</text>`;
+    svg+=`<line class="axis" x1="${L}" y1="${B}" x2="${R}" y2="${B}"/>`;
+    const ticks=Math.min(5,hi-lo);for(let i=0;i<=ticks;i++){const d=Math.round(lo+(hi-lo)*i/ticks),x=X(d);svg+=`<text class="axis-label" text-anchor="middle" x="${x}" y="${B+20}">${new Date(d*86400000).toISOString().slice(0,10)}</text>`;}
+    const clusters=[];
+    const label=c=>c.first===c.last?String(c.first):c.first+'–'+c.last;
+    const bounds=c=>{const w=label(c).length*8+12,center=Math.max(L+w/2,Math.min(R-w/2,(c.left+c.right)/2));return {w,center,left:center-w/2,right:center+w/2};};
+    for(const e of events){const x=X(day(e.date)),color=colorFor(e);svg+=`<line class="treatment-marker" x1="${x}" x2="${x}" y1="${T}" y2="${B}" stroke="${color}" stroke-width="1.5" stroke-dasharray="5 4"><title>${esc(e.date+' '+e.notes.map(n=>n.text).join(' / '))}</title></line>`;
+      let c={first:e.number,last:e.number,left:x,right:x,color};while(clusters.length&&bounds(clusters[clusters.length-1]).right+4>bounds(c).left){const p=clusters.pop();c={first:p.first,last:c.last,left:p.left,right:c.right,color:p.color===c.color?c.color:'#67469a'};}clusters.push(c);}
+    if(values.length>1)svg+=`<path class="weight-line" d="${values.map((e,i)=>(i?'L':'M')+X(day(e.date)).toFixed(2)+','+Y(e.weight_kg).toFixed(2)).join(' ')}"/>`;
+    for(const e of values)svg+=`<circle class="weight-pt" cx="${X(day(e.date))}" cy="${Y(e.weight_kg)}" r="3.6"><title>${esc(e.date+' '+e.weight_kg+' kg')}</title></circle>`;
+    for(const c of clusters){const b=bounds(c);svg+=`<rect x="${b.left}" y="${T-21}" width="${b.w}" height="17" rx="3" fill="${c.color}"/><text class="event-marker-label" x="${b.center}" y="${T-9}" fill="white" text-anchor="middle" font-size="11">${label(c)}</text>`;}
+    const history=events.length?`<section class="treatment-history"><h3>治療変更・手術の履歴</h3><div class="treatment-legend"><span style="color:${palette.start}">● 薬剤開始・初回記録</span><span style="color:${palette.dose}">● 用量・薬剤変更</span><span style="color:${palette.surgery}">● 手術</span></div><p class="sub">グラフ上の番号と履歴が対応します。近い日付の番号はまとめて表示します。縦線は登録日を示し、体重を補完しません。</p><ol>${events.map(e=>`<li><div><span class="treatment-number">${e.number}</span> ${esc(e.date)}</div><div>${e.notes.map(n=>`<div style="color:${palette[n.type]}">${esc(n.text)}</div>`).join('')}</div></li>`).join('')}</ol></section>`:'';
+    holder.innerHTML=`<h3 style="font-size:14px;color:var(--teal-deep)">体重推移と治療変更</h3><div class="treatment-chart-scroll"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="体重推移と治療変更・手術日" xmlns="http://www.w3.org/2000/svg">${svg}</svg></div>${history}<p class="sub">薬剤・用量の変化は保存済み受診記録から検出します。空欄は中止と判断せず、変更日は受診記録の日付で表示します。実際の変更日と異なる場合があります。</p>`;
   }
 
   function renderTable(id, entries){
